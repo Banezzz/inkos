@@ -25,6 +25,7 @@ import {
   beginAgentModelCall,
 } from "./agent-trajectory.js";
 import type { LLMApiFormat } from "./api-format.js";
+import { parseRateLimitReset, type RateLimitInfo } from "./rate-limit-policy.js";
 
 
 // === Streaming Monitor Types ===
@@ -642,10 +643,23 @@ export function assertWithinContextWindow(params: {
 
 // === Error Wrapping ===
 
-class LLMProviderRequestError extends Error {
-  constructor(readonly code: string, message: string, cause: unknown, readonly status?: number) {
+export class LLMProviderRequestError extends Error {
+  readonly retryAfterMs?: number;
+  readonly resetAt?: string;
+
+  constructor(
+    readonly code: string,
+    message: string,
+    cause: unknown,
+    readonly status?: number,
+    rateLimit?: RateLimitInfo | null,
+  ) {
     super(message, { cause });
     this.name = "LLMProviderRequestError";
+    if (rateLimit) {
+      this.retryAfterMs = rateLimit.retryAfterMs;
+      this.resetAt = rateLimit.resetAt;
+    }
   }
 }
 
@@ -700,8 +714,24 @@ function wrapLLMError(error: unknown, context?: { readonly baseUrl?: string; rea
     );
   }
   if (status === 429) {
-    return httpError(
-      `API 返回 429 (请求过多)。请稍后重试，或检查 API 配额。${ctxLine}`,
+    const errHeaders = error && typeof error === "object" && "headers" in error
+      ? (error as { headers?: { get?: (k: string) => string | null } }).headers
+      : undefined;
+    const rateLimit = parseRateLimitReset({
+      status,
+      retryAfterHeader: typeof errHeaders?.get === "function" ? errHeaders.get("retry-after") : null,
+      resetHeader: typeof errHeaders?.get === "function"
+        ? (errHeaders.get("x-ratelimit-reset-requests") ?? errHeaders.get("x-ratelimit-reset"))
+        : null,
+      errorBody: collectErrorText(error),
+    });
+    const resetSuffix = rateLimit?.resetAt ? `（重置时间：${rateLimit.resetAt}）` : "";
+    return new LLMProviderRequestError(
+      `LLM_PROVIDER_HTTP_${status}`,
+      `API 返回 429 (请求过多)${resetSuffix}。请稍后重试，或检查 API 配额。${ctxLine}`,
+      error,
+      status,
+      rateLimit,
     );
   }
   // R4 Bug 2: 5xx "status code (no body)" — 尝试从 OpenAI SDK APIError 里抽 body 给用户看具体原因
@@ -858,9 +888,19 @@ export async function withTransientLLMRetry<T>(
       ) {
         throw error;
       }
-      // Back off before retrying — immediate re-fire on a 429/503 just makes it
-      // worse. Linear is enough for a 2-retry budget (~0.8s, ~1.6s).
-      await abortableDelay(800 * (attempt + 1), options?.signal);
+      // Do not hammer a provider whose rate-limit reset window is far in the future
+      // (e.g. hourly/weekly quota exhaustion); surface retryAfterMs/resetAt immediately
+      // so the model routing controller can fallback or suspend cleanly.
+      const rateLimit = error instanceof LLMProviderRequestError && error.retryAfterMs !== undefined
+        ? { retryAfterMs: error.retryAfterMs, resetAt: error.resetAt }
+        : parseRateLimitReset({ status: providerHttpStatus(error), errorBody: collectErrorText(error) });
+      if (rateLimit && rateLimit.retryAfterMs > 60_000) {
+        throw error;
+      }
+      const delayMs = rateLimit && rateLimit.retryAfterMs > 0
+        ? Math.min(rateLimit.retryAfterMs, 15_000)
+        : 800 * (attempt + 1);
+      await abortableDelay(delayMs, options?.signal);
     }
   }
   throw lastError;
