@@ -50,12 +50,28 @@ inkos book create --title "My Story" --genre other --lang en
 inkos write next <book-id> --count 3
 inkos revise <book-id> <chapter> --mode rewrite
 inkos review <book-id>
+inkos polish audit <book-id> [--chapters 1-50]
+inkos polish cast <book-id> [--threshold 0.45]
+inkos polish calibrate <book-id> [--chapter 80]
+inkos polish compare <book-id> [--chapters 1-50] [-o compare.html]
+inkos patch apply <book-id> -c <chapter> --find "<old>" --replace "<new>" [--id <ticket>] [--dry-run]
+inkos patch guidance add|list|cancel <book-id>
 inkos short run --title "A Short Story"
 inkos fanfic init --title "Derived Story" --from source.txt --mode canon
 inkos export <book-id> --format epub
 ```
 
 Internal planning, semantic context selection, writing, state projection, and review are one Harness trajectory. `review` displays persisted qualitative observations.
+
+## Long-form consistency and post-production
+
+For multi-volume serials and post-production passes, prefer the built-in governance and inspection actions instead of writing ad-hoc project scripts (see `docs/longform-production-playbook.md` for copy-paste templates):
+
+- **Hard guards & output hygiene**: declare deterministic forbidden patterns, balanced bracket pairs, markdown/code-fence bans, and state-ledger enforcement under `hardGuards` in `story/book_rules.json`. Writer, Reviser, state settlement, and patch tickets automatically block refusal leaks, stray placeholders, truncation, and guard violations with structured retry feedback.
+- **Stage/scene model routing**: configure `modelOverrides` in `inkos.json` with `fallbackModels`, `allowFallbackOnRateLimit` (set `false` on style-sensitive drafting/polishing stages to wait for `Retry-After`/`resetAt` instead of drifting voices), and `sceneOverrides`.
+- **Zero-cost local lint & cast checks**: `inkos polish audit` runs local Chinese AI-cliché lint, hygiene checks, and `hardGuards` scans; `inkos polish cast` checks pairwise similarity across structured role cards.
+- **Volume-boundary calibration**: `PipelineRunner` automatically updates `story/volume_summaries.md` at volume boundaries and flags next-volume recap drift against canonical runtime state; run `inkos polish calibrate` on demand.
+- **Exact-once patches, rolling guidance, and comparison HTML**: use `inkos patch apply` (`apply_chapter_patch_ticket`) for atomic, idempotent edits with backup and word-count sync, `inkos patch guidance` (`manage_rolling_guidance`) for expiring/superseding instructions, and `inkos polish compare` (`post_production_inspect`) for HTML before/after diff export.
 
 ## Revision modes
 
