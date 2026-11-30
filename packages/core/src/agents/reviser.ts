@@ -19,6 +19,9 @@ import { ChapterRewriteToolSchema } from "./reviser-tool.js";
 import {chapterDocumentBody} from '../utils/chapter-document.js';
 import {sourceLineBodies,splitSourceLines} from '../utils/source-text.js';
 import { renderNarrativeSelectedContext } from "../utils/narrative-control.js";
+import type { BookRules } from "../models/book-rules.js";
+import { evaluateHardGuards, formatHardGuardFeedback } from "../utils/book-hard-guards.js";
+import { evaluateOutputHygiene, formatRetryFeedback } from "../utils/output-hygiene.js";
 
 export type ReviseMode = "polish" | "rewrite" | "rework" | "anti-detect" | "spot-fix";
 
@@ -50,6 +53,7 @@ export class ReviserAgent extends BaseAgent {
     _genre?: string,
     options?: {
       readonly language: "zh" | "en";
+      readonly bookRules?: BookRules;
       readonly chapterTitle?:string;
       readonly instruction?:string;
       readonly revisionPlan?: { readonly sharedDecisions: string; readonly chapterInstruction?: string; readonly targetLines?: readonly TextEditRange[] };
@@ -168,9 +172,25 @@ export class ReviserAgent extends BaseAgent {
     ];
     if(options.candidateText)messages.push({role:'user',content:JSON.stringify({unfinishedCandidate:body(options.candidateText),instruction:'Continue improving this unfinished candidate toward the original request. The original chapter remains authoritative for facts and protected text. Return only the requested replacement fields or complete revision; do not restart from the original when this candidate already addresses part of the task.'})});
     const outputBudget = Math.min(this.ctx.client.defaults.maxTokens, Math.max(8192, Math.ceil((options.lengthSpec?.target ?? chapterContent.length) * 4) + 8192));
+    const validateCandidate = async (candidate: string): Promise<void> => {
+      const hygieneViolations = evaluateOutputHygiene(candidate, { allowMarkdownLists: true, checkTruncation: false });
+      const guardViolations = evaluateHardGuards(candidate, options?.bookRules, { baselineText: chapterContent });
+      if (hygieneViolations.length > 0 || guardViolations.length > 0) {
+        const feedback = [
+          hygieneViolations.length > 0 ? formatRetryFeedback(hygieneViolations) : "",
+          guardViolations.length > 0 ? formatHardGuardFeedback(guardViolations) : "",
+        ].filter(Boolean).join("\n\n");
+        throw Object.assign(new Error(feedback), {
+          code: "CHAPTER_GUARD_VIOLATION",
+          hygieneViolations,
+          guardViolations,
+        });
+      }
+      await options.onCandidate?.(candidate);
+    };
     const output = authorized || mode === "spot-fix" || options.targetText!==undefined
-      ? await this.submitSpotFix(messages, chapterContent, outputBudget, options.lengthSpec,options.targetText??(operationBound?undefined:plannedRanges),options.onCandidate,authorized,mode==='spot-fix')
-      : await this.submitRewrite(messages, outputBudget, options.lengthSpec,body,options.onCandidate);
+      ? await this.submitSpotFix(messages, chapterContent, outputBudget, options.lengthSpec,options.targetText??(operationBound?undefined:plannedRanges),validateCandidate,authorized,mode==='spot-fix')
+      : await this.submitRewrite(messages, outputBudget, options.lengthSpec,body,validateCandidate);
     const wordCount = options.lengthSpec
       ? countChapterLength(output.revisedContent, options.lengthSpec.countingMode)
       : output.wordCount;

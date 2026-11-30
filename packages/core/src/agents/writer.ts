@@ -30,6 +30,12 @@ import {
   renderCurrentStateProjection,
   renderHooksProjection,
 } from "../state/state-projections.js";
+import {
+  evaluateHardGuards,
+  evaluateLedgerHardGuards,
+  formatHardGuardFeedback,
+} from "../utils/book-hard-guards.js";
+import { evaluateOutputHygiene, formatRetryFeedback } from "../utils/output-hygiene.js";
 
 
 export interface WriteChapterInput {
@@ -165,6 +171,19 @@ export class WriterAgent extends BaseAgent {
           validate:async draft=>{
             const candidate={title:draft.title.trim(),content:draft.content.trim()};
             if(!candidate.title||!candidate.content)throw Object.assign(new Error('A chapter needs a title and non-empty prose.'),{code:'CHAPTER_DRAFT_EMPTY'});
+            const hygieneViolations = evaluateOutputHygiene(candidate.content, { allowMarkdownLists: true, checkTruncation: false });
+            const guardViolations = evaluateHardGuards(candidate.content, bookRules ?? undefined);
+            if (hygieneViolations.length > 0 || guardViolations.length > 0) {
+              const feedback = [
+                hygieneViolations.length > 0 ? formatRetryFeedback(hygieneViolations) : "",
+                guardViolations.length > 0 ? formatHardGuardFeedback(guardViolations) : "",
+              ].filter(Boolean).join("\n\n");
+              throw Object.assign(new Error(feedback), {
+                code: "CHAPTER_GUARD_VIOLATION",
+                hygieneViolations,
+                guardViolations,
+              });
+            }
             await input.onCandidate?.(candidate);
             return candidate;
           },
@@ -373,6 +392,17 @@ export class WriterAgent extends BaseAgent {
         supportingTools: settlement.tools,
         validate: value => {
           changes = settlement.selectedChanges(value.changeIds);
+          const ledgerViolations = evaluateLedgerHardGuards({
+            summary: [value.title, value.events, value.stateChanges, value.postSettlement].filter(Boolean).join("\n"),
+            facts: changes.factOps.upsert,
+            hooks: [...changes.hookOps.upsert, ...changes.newHookCandidates],
+          }, params.bookRules ?? undefined);
+          if (ledgerViolations.length > 0) {
+            throw Object.assign(new Error(formatHardGuardFeedback(ledgerViolations)), {
+              code: "LEDGER_HARD_GUARD_VIOLATION",
+              violations: ledgerViolations,
+            });
+          }
           return value;
         },
       },
