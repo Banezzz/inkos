@@ -15,6 +15,8 @@ import { upCommand, downCommand } from "./commands/daemon.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { exportCommand } from "./commands/export.js";
 import { reviseCommand } from "./commands/revise.js";
+import { patchCommand } from "./commands/patch.js";
+import { polishCommand } from "./commands/polish.js";
 import { agentCommand } from "./commands/agent.js";
 import { updateCommand } from "./commands/update.js";
 import { detectCommand } from "./commands/detect.js";
@@ -78,6 +80,8 @@ export function createProgram(hooks: ProgramHooks = {}): Command {
   program.addCommand(doctorCommand);
   program.addCommand(exportCommand);
   program.addCommand(reviseCommand);
+  program.addCommand(patchCommand);
+  program.addCommand(polishCommand);
   program.addCommand(agentCommand);
   program.addCommand(updateCommand);
   program.addCommand(detectCommand);
