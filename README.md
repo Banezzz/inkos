@@ -414,7 +414,16 @@ Play 维护一个可持续推进的世界状态：角色、地点、物品、证
 
 ### 多模型路由
 
-不同 Agent 可以走不同模型和 Provider。写手用 Claude（创意强），审计用 GPT-4o（便宜快速），雷达用本地模型（零成本）。`inkos config set-model` 按 agent 粒度配置，未配置的自动回退全局模型。
+不同 Agent 可以走不同模型和 Provider。写手用 Claude（创意强），审计用 GPT-4o（便宜快速），雷达用本地模型（零成本）。`inkos config set-model` 按 agent 粒度配置，未配置的自动回退全局模型。`inkos.json` 的 `modelOverrides` 还支持 `fallbackModels`、`allowFallbackOnRateLimit`（文风敏感阶段可禁用 429 静默降级，按 `Retry-After`/`resetAt` 精准冷却）、`maxCooldownWaitMs` 以及按场景切换的 `sceneOverrides`。
+
+### 长篇一致性护栏与后期精修
+
+面向数十万至百万字级长篇连载，InkOS 内置全链路防漂移与后期精修能力（完整配置模板与 Agent 复用指南见 [长篇生产与一致性操作手册](docs/longform-production-playbook.md)）：
+
+- **确定性规则与输出卫生门禁**：`story/book_rules.json` 支持 `hardGuards`（正则违禁词、支持嵌套的成对符号校验、禁用列表/代码块、同步约束状态结算）；写作与修订内置 Output Hygiene Gate，自动拦截 AI 拒答泄露、残留占位符与异常截断，并附带结构化反馈自动重试。
+- **零成本中文 AI 味体检与套话冷却**：内置本地中文散文 Linter 与 20 章滑动窗口套话冷却追踪器，在审稿阶段零 API 成本定位高频套词与过度复用修辞。
+- **角色差异化建档与卷边界校准**：自动解析结构化角色卡并执行两两相似度碰撞体检（`inkos polish cast`）；卷末自动基于权威运行时状态更新 `story/volume_summaries.md` 并检测下卷大纲前情漂移（`inkos polish calibrate`）。
+- **原子补丁、滚动指令与分段精修**：`inkos patch apply` 提供幂等单次替换、自动备份与字数索引同步；`inkos patch guidance` 管理带自动过期与 `supersedes` 覆盖的写作指令；`polishChapterSegmented` 与 `inkos polish compare` 支持占位符隔离分段精修与单文件 HTML 前后对照审校。
 
 ### 守护进程 + 通知推送
 

@@ -63,6 +63,22 @@ export const BookRulesDataToolSchema = Type.Object({
   enableFullCastTracking: Type.Boolean(),
   fanficMode: Type.Optional(Type.String()),
   allowedDeviations: Type.Array(Type.String()),
+  hardGuards: Type.Optional(Type.Object({
+    forbiddenPatterns: Type.Optional(Type.Array(Type.Object({
+      pattern: Type.String({ minLength: 1 }),
+      flags: Type.Optional(Type.String()),
+      label: Type.Optional(Type.String()),
+      allowIfInBaseline: Type.Optional(Type.Boolean()),
+    }))),
+    requiredBalancedPairs: Type.Optional(Type.Array(Type.Object({
+      open: Type.String({ minLength: 1 }),
+      close: Type.String({ minLength: 1 }),
+      label: Type.Optional(Type.String()),
+    }))),
+    forbidMarkdownBullets: Type.Optional(Type.Boolean()),
+    forbidCodeFences: Type.Optional(Type.Boolean()),
+    enforceInStateLedger: Type.Optional(Type.Boolean()),
+  })),
 });
 
 export const FoundationDetailsToolSchema = Type.Object({

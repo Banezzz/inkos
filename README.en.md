@@ -390,7 +390,16 @@ Adjust direction through Studio Chat, TUI, or `inkos agent`. Planner first selec
 
 ### Multi-Model Routing
 
-Different agents can use different models and providers. Writer on Claude (stronger creative), Auditor on GPT-4o (cheaper and fast), Radar on a local model (zero cost). `inkos config set-model` configures per-agent; unconfigured agents fall back to the global model.
+Different agents can use different models and providers. Writer on Claude (stronger creative), Auditor on GPT-4o (cheaper and fast), Radar on a local model (zero cost). `inkos config set-model` configures per-agent; unconfigured agents fall back to the global model. `modelOverrides` in `inkos.json` also supports `fallbackModels`, `allowFallbackOnRateLimit` (disable silent fallback on style-sensitive stages so HTTP 429 waits cleanly on `Retry-After`/`resetAt`), `maxCooldownWaitMs`, and `sceneOverrides`.
+
+### Long-Form Consistency Guards & Post-Production
+
+Built for multi-volume serials and whole-book polish (see [Long-Form Production Playbook](docs/longform-production-playbook.md) for copy-paste templates and the Agent reuse checklist):
+
+- **Deterministic Hard Guards & Output Hygiene**: configure `hardGuards` in `story/book_rules.json` (regex bans, depth-aware balanced pairs, markdown/code-fence bans, and state-ledger enforcement). Writer, Reviser, and patch tickets automatically block refusal leaks, stray placeholders, and truncation with structured retry feedback.
+- **Zero-Cost Chinese Prose Lint & Cliché Cooldown**: local Chinese AI-prose linter and 20-chapter rolling cliché cooldown tracker surface repetitive phrasing during chapter review without extra LLM calls.
+- **Structured Role Cards & Volume-Boundary Calibration**: parse structured character differentiation cards and detect cast similarity collisions (`inkos polish cast`); automatically rebuild `story/volume_summaries.md` from canonical runtime state at volume boundaries and flag next-volume outline recap drift (`inkos polish calibrate`).
+- **Atomic Patches, Rolling Guidance & Segmented Polish**: `inkos patch apply` executes idempotent exact-once edits with automatic backup and index word-count sync; `inkos patch guidance` manages expiring/superseding instructions; `polishChapterSegmented` and `inkos polish compare` provide placeholder-isolated segmented polishing and standalone HTML diff export.
 
 ### Daemon Mode + Notifications
 

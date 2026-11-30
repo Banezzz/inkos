@@ -600,4 +600,97 @@ export { ingestMaterial, type IngestMaterialInput, type MaterialAsset } from "./
 export { runWorkerAgent, type WorkerAgentOptions } from "./agent/worker-agent.js";
 export { compileStyleGuide } from "./agents/style-guide.js";
 export { LLM_API_FORMATS, isLLMApiFormat, toPiApi, type LLMApiFormat } from "./llm/api-format.js";
+export {
+  HardGuardsSchema,
+  type ForbiddenPatternRule,
+  type BalancedPairRule,
+  type HardGuardsConfig,
+} from "./models/book-rules.js";
+export {
+  extractBalancedBlocks,
+  isBalancedDelimiters,
+  evaluateHardGuards,
+  evaluateLedgerHardGuards,
+  formatHardGuardFeedback,
+  hardGuardViolationsToObservations,
+  type HardGuardViolation,
+  type HardGuardEvalOptions,
+  type LedgerGuardInput,
+} from "./utils/book-hard-guards.js";
+export {
+  evaluateOutputHygiene,
+  formatRetryFeedback,
+  type HygieneViolationCode,
+  type HygieneViolation,
+  type OutputHygieneOptions,
+} from "./utils/output-hygiene.js";
+export {
+  parseRateLimitReset,
+  ModelRoutingController,
+  overrideToRoutingPolicy,
+  DEFAULT_RATE_LIMIT_RETRY_MS,
+  DEFAULT_MAX_COOLDOWN_WAIT_MS,
+  type RateLimitInfo,
+  type ModelRouteDecision,
+  type StageRoutingPolicy,
+  type CooldownSnapshot,
+} from "./llm/rate-limit-policy.js";
+export {
+  DEFAULT_CHINESE_AI_MARKERS,
+  DEFAULT_ROLLING_PHRASES,
+  lintChineseProse,
+  ClicheCooldownEntrySchema,
+  ClicheCooldownStateSchema,
+  ClicheCooldownTracker,
+  type ClichéPatternRule,
+  type ClichePatternRule,
+  type ProseLintReport,
+} from "./utils/chinese-prose-linter.js";
+export {
+  CharacterDifferentiationSchema,
+  StructuredRoleCardSchema,
+  parseStructuredRoleCard,
+  renderRoleDifferentiationPrompt,
+  checkCastSimilarity,
+  type CharacterDifferentiation,
+  type StructuredRoleCard,
+  type RoleCardInput,
+  type SimilarityCollision,
+  type CastSimilarityReport,
+} from "./models/character-card.js";
+export { readStructuredRoleCards } from "./utils/outline-paths.js";
+export {
+  parseVolumeBoundaries,
+  detectVolumeBoundary,
+  buildVolumeRecapFromSnapshot,
+  upsertVolumeSummaryMarkdown,
+  calibrateVolumeBoundary,
+  type VolumeBoundary,
+  type VolumeBoundaryDetection,
+  type CalibrationDiscrepancy,
+  type VolumeCalibrationReport,
+} from "./state/volume-calibration.js";
+export {
+  extractProtectedSegments,
+  splitMaskedProseChunks,
+  reassemblePolishedChapter,
+  polishChapterSegmented,
+  renderPolishComparisonHtml,
+  ChapterPatchReplacementSchema,
+  ChapterPatchTicketSchema,
+  applyChapterPatchTicket,
+  GuidanceEntrySchema,
+  GuidanceLedgerSchema,
+  GuidanceLedger,
+  type ProtectedLineRange,
+  type MaskedChapter,
+  type PolishChunkContext,
+  type PolishChapterParams,
+  type PolishChapterResult,
+  type PolishComparisonEntry,
+  type ChapterPatchReplacement,
+  type ChapterPatchTicket,
+  type PatchApplyResult,
+  type GuidanceEntry,
+} from "./pipeline/post-production.js";
 export * from "./harness/index.js";

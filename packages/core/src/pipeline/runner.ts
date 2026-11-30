@@ -10,6 +10,13 @@ import {chapterReviewContentHash} from '../utils/chapter-review-hash.js';
 import {createBuiltInWorkProfileRegistry} from "../harness/builtin-profiles.js";
 import type { LLMClient, OnStreamProgress } from "../llm/provider.js";
 import { createLLMClient, withLLMModel } from "../llm/provider.js";
+import {
+  ModelRoutingController,
+  overrideToRoutingPolicy,
+  type ModelRouteDecision,
+  type RateLimitInfo,
+} from "../llm/rate-limit-policy.js";
+import { calibrateVolumeBoundary } from "../state/volume-calibration.js";
 import type { Logger } from "../utils/logger.js";
 import type { BookConfig, FanficMode } from "../models/book.js";
 import type { ChapterMeta } from "../models/chapter.js";
@@ -211,6 +218,7 @@ export class PipelineRunner {
   private readonly state: StateManager;
   private readonly config: PipelineConfig;
   private readonly agentClients = new Map<string, LLMClient>();
+  private readonly routingController = new ModelRoutingController();
   private readonly chapterLengthRequests = new Map<string, Promise<LengthSpec>>();
   private readonly operationContext = new AsyncLocalStorage<{
     readonly signal?: AbortSignal;
@@ -383,17 +391,29 @@ export class PipelineRunner {
   }
 
 
-  private resolveOverride(agentName: string): { model: string; client: LLMClient } {
+  public resolveModelRoute(agentName: string, sceneType?: string): ModelRouteDecision {
     const override = this.config.modelOverrides?.[agentName];
+    const policy = overrideToRoutingPolicy(override, this.config.model);
+    return this.routingController.decideRoute(policy, sceneType);
+  }
+
+  public markModelRateLimited(model: string, info: RateLimitInfo): void {
+    this.routingController.markRateLimited(model, info);
+  }
+
+  private resolveOverride(agentName: string, sceneType?: string): { model: string; client: LLMClient } {
+    const override = this.config.modelOverrides?.[agentName];
+    const route = this.resolveModelRoute(agentName, sceneType);
+    const chosenModel = route.action === "use_model" ? route.model : this.config.model;
     if (!override) {
-      return { model: this.config.model, client: this.config.client };
+      return { model: chosenModel, client: this.config.client };
     }
     if (typeof override === "string") {
-      return { model: override, client: withLLMModel(this.config.client, override) };
+      return { model: chosenModel, client: withLLMModel(this.config.client, chosenModel) };
     }
     // Full override — needs its own client if baseUrl differs
     if (!override.baseUrl) {
-      return { model: override.model, client: withLLMModel(this.config.client, override.model) };
+      return { model: chosenModel, client: withLLMModel(this.config.client, chosenModel) };
     }
     const base = this.config.defaultLLMConfig;
     const provider = override.provider ?? base?.provider ?? "custom";
@@ -403,7 +423,7 @@ export class PipelineRunner {
     const stream = override.stream ?? base?.stream ?? true;
     const apiFormat = base?.apiFormat ?? "chat";
     const cacheKey = [
-      override.model,
+      chosenModel,
       provider,
       override.baseUrl,
       apiKeySource,
@@ -421,7 +441,7 @@ export class PipelineRunner {
         configSource: base?.configSource ?? "env",
         baseUrl: override.baseUrl,
         apiKey,
-        model: override.model,
+        model: chosenModel,
         temperature: base?.temperature,
         thinkingBudget: base?.thinkingBudget ?? 0,
         apiFormat,
@@ -429,7 +449,7 @@ export class PipelineRunner {
       });
       this.agentClients.set(cacheKey, client);
     }
-    return { model: override.model, client };
+    return { model: chosenModel, client };
   }
 
   private agentCtxFor(agent: string, bookId?: string): AgentContext {
@@ -1066,7 +1086,7 @@ export class PipelineRunner {
       const changed = revisedContent !== content;
       const revisedCount = countChapterLength(revisedContent, lengthSpec.countingMode);
       const writer = new WriterAgent(this.agentCtxFor("writer", bookId));
-      const stateValidator = new StateValidatorAgent(this.agentCtxFor("stateValidator", bookId));
+      const stateValidator = new StateValidatorAgent(this.agentCtxFor("state-validator", bookId));
       let settledRevision = await writer.settleChapterState({
         book,
         bookDir,
@@ -1545,6 +1565,23 @@ export class PipelineRunner {
       markBookActiveIfNeeded: () => this.markBookActiveIfNeeded(bookId),
     });
     await draftCandidate.complete();
+
+    // 5b. Volume-boundary calibration hook (rebuilds volume summary & checks next-volume recap drift)
+    try {
+      const calibration = await calibrateVolumeBoundary(
+        bookDir,
+        chapterNumber,
+        persistenceOutput.runtimeStateSnapshot,
+      );
+      if (calibration && calibration.observations.length > 0) {
+        auditResult = {
+          ...auditResult,
+          observations: [...auditResult.observations, ...calibration.observations],
+        };
+      }
+    } catch (error) {
+      this.config.logger?.warn(`Volume calibration skipped at chapter ${chapterNumber}: ${String(error)}`);
+    }
 
     // 6. Send notification
     if (this.config.notifyChannels && this.config.notifyChannels.length > 0) {

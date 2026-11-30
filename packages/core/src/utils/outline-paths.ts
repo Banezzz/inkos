@@ -1,5 +1,6 @@
 import { readFile, readdir, access } from "node:fs/promises";
 import { join } from "node:path";
+import { parseStructuredRoleCard, type StructuredRoleCard } from "../models/character-card.js";
 
 /**
  * Whether a book's architect foundation is fully written on disk. A long
@@ -72,6 +73,15 @@ export async function readRoleCards(bookDir: string): Promise<ReadonlyArray<Role
     collectRoleDir(minorDirEn, "minor", cards),
   ]);
   return cards;
+}
+
+/**
+ * Read canonical role cards and parse structured differentiation metadata from
+ * each card's sections or embedded metadata block.
+ */
+export async function readStructuredRoleCards(bookDir: string): Promise<ReadonlyArray<StructuredRoleCard>> {
+  const cards = await readRoleCards(bookDir);
+  return cards.map((card) => parseStructuredRoleCard(card));
 }
 
 async function collectRoleDir(

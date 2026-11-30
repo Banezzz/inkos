@@ -20,6 +20,9 @@ Apply this method inside the active architect, writer, auditor, or reviser opera
 - Prefer concrete verbs, observable reactions, distinct voices, and readable paragraph rhythm over narrator conclusions, repeated hedges, decorative description, or synchronized crowd reactions.
 - When reviewing a new foundation, test whether the central conflict can sustain the requested span, the opening creates forward pressure, the world is specific and coherent, major characters differ in motive and voice, and the outline can progress without repeating one beat. For fan fiction or series work, preserve source facts while establishing a real divergence or new narrative space.
 - When creating a foundation, connect a visible foreground line to a deeper causal line, give every volume an observable end-state and irreversible change, make character arcs pay a cost, and distinguish dormant seeds from already active promises.
+- Give major role cards explicit differentiation sections (`性格` / `说话方式` / `口癖` / `互动风格` / `招牌动作` / `禁忌词` / `角色弧线`) and verify cast distinctness with `inkos polish cast` before opening a new volume.
+- Treat `story/book_rules.json` `hardGuards` and output hygiene as non-negotiable in both prose and state settlement: never emit refusal disclaimers, meta-commentary, code fences, or unexpanded placeholders, and keep paired structural markers (such as `【...】`) strictly balanced.
+- At volume boundaries, reconcile canonical runtime state into `story/volume_summaries.md` (via automatic calibration or `inkos polish calibrate`) and resolve any flagged next-volume outline recap drift before drafting the next volume.
 
 Load `references/foundation-design.md` while creating or rebuilding a book foundation. Load `references/reader-contract-and-progression.md` while planning, writing, reviewing, or revising chapters.
 Load `references/state-projection.md` while observing a completed chapter or settling runtime truth files.

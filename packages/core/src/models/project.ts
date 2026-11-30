@@ -81,6 +81,10 @@ export const AgentLLMOverrideSchema = z.object({
   baseUrl: z.string().url().optional(),
   apiKeyEnv: z.string().optional(),
   stream: z.boolean().optional(),
+  fallbackModels: z.array(z.string().min(1)).optional(),
+  allowFallbackOnRateLimit: z.boolean().optional(),
+  maxCooldownWaitMs: z.number().int().min(0).optional(),
+  sceneOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
 }).strict();
 
 export type AgentLLMOverride = z.infer<typeof AgentLLMOverrideSchema>;

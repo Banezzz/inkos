@@ -3,6 +3,7 @@ import type { WriteChapterOutput } from "../agents/writer.js";
 import type { ContextPackage } from "../models/input-governance.js";
 import type { LengthSpec } from "../models/length-governance.js";
 import { countChapterLength } from "../utils/length-metrics.js";
+import { lintChineseProse, type ProseLintReport } from "../utils/chinese-prose-linter.js";
 
 export interface ChapterReviewUsage {
   readonly promptTokens: number;
@@ -18,7 +19,15 @@ export interface ChapterReviewResult {
   readonly content: string;
   readonly wordCount: number;
   readonly review: AuditResult;
+  readonly proseLint?: ProseLintReport;
   readonly totalUsage: ChapterReviewUsage;
+}
+
+export interface LocalProseLintOptions {
+  readonly enabled?: boolean;
+  readonly bannedPhrases?: readonly string[];
+  readonly maxDensityPer1k?: number;
+  readonly maxBannedHits?: number;
 }
 
 export async function reviewChapterDraft(params: {
@@ -44,6 +53,7 @@ export async function reviewChapterDraft(params: {
   };
   readonly assertNotEmpty: (content: string) => void;
   readonly addUsage: (left: ChapterReviewUsage, right?: ChapterReviewUsage) => ChapterReviewUsage;
+  readonly localProseLint?: LocalProseLintOptions;
 }): Promise<ChapterReviewResult> {
   const content = params.output.content;
   params.assertNotEmpty(content);
@@ -75,10 +85,24 @@ export async function reviewChapterDraft(params: {
       summary: isEnglish ? "Review unavailable" : "审稿暂不可用",
     };
   }
+  const proseLint = params.localProseLint?.enabled && params.lengthSpec.countingMode === "zh_chars"
+    ? lintChineseProse(content, {
+      bannedPhrases: params.localProseLint.bannedPhrases,
+      maxDensityPer1k: params.localProseLint.maxDensityPer1k,
+      maxBannedHits: params.localProseLint.maxBannedHits,
+    })
+    : undefined;
+  const mergedReview: AuditResult = proseLint && proseLint.observations.length > 0
+    ? {
+      ...modelReview,
+      observations: [...modelReview.observations, ...proseLint.observations],
+    }
+    : modelReview;
   return {
     content,
     wordCount,
-    review: modelReview,
+    review: mergedReview,
+    ...(proseLint ? { proseLint } : {}),
     totalUsage: params.addUsage(params.initialUsage, modelReview.tokenUsage),
   };
 }

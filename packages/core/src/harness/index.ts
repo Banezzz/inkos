@@ -84,6 +84,11 @@ export {
   createReplaceChapterTextTool,
 } from "./tools/longform-edits.js";
 export {
+  createApplyPatchTicketTool,
+  createManageGuidanceTool,
+  createPostProdAuditTool,
+} from "./tools/longform-postprod.js";
+export {
   createTranslationCreateTool,
   createTranslationRunTool,
   createTranslationRevisionTool,
