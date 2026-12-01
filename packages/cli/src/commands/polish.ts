@@ -23,11 +23,11 @@ function parseChapterRange(spec: string | undefined): number[] | undefined {
 }
 
 export const polishCommand = new Command("polish")
-  .description("Post-production inspection: local Chinese prose lint, hygiene/guard audit, cast similarity, volume calibration, and comparison HTML");
+  .description("Post-production inspection: local Chinese prose lint, corpus repetition scan, hygiene/guard audit, cast similarity, volume calibration, and comparison HTML");
 
 polishCommand
   .command("audit")
-  .description("Run local AI-cliché density lint, output-hygiene checks, and book hard-guard checks across chapters")
+  .description("Run local AI-cliché density lint, output-hygiene checks, book hard-guard checks, and corpus repetition scans across chapters")
   .argument("[book-id]", "Book ID (auto-detected if only one book)")
   .option("--chapters <spec>", "Chapter list or ranges, e.g. 1-50,72")
   .option("--json", "Output JSON")
@@ -52,10 +52,59 @@ polishCommand
           ...(chapters ? { chapters } : {}),
         },
       });
-      log(opts.json ? JSON.stringify(action.data, null, 2) : action.summary);
+      log(opts.json ? JSON.stringify(action.data, null, 2) : (action.content ?? action.summary));
     } catch (error) {
       if (opts.json) log(JSON.stringify({ error: String(error) }));
       else logError(`Polish audit failed: ${error}`);
+      process.exit(1);
+    }
+  });
+
+polishCommand
+  .command("repetitions")
+  .description("Scan chapters for micro-action tic hammering, repeated Chinese clauses, and repeated 4-grams")
+  .argument("[book-id]", "Book ID (auto-detected if only one book)")
+  .option("--chapters <spec>", "Chapter list or ranges, e.g. 1-500")
+  .option("--tic-threshold <number>", "Per-chapter micro-action tic hammering threshold (default 6)")
+  .option("--min-chapters <number>", "Minimum chapter document frequency for repeated exact clauses")
+  .option("--json", "Output JSON")
+  .action(async (bookIdArg: string | undefined, opts) => {
+    try {
+      const root = findProjectRoot();
+      const bookId = await resolveBookId(bookIdArg, root);
+      const chapters = parseChapterRange(opts.chapters);
+      const ticThreshold =
+        opts.ticThreshold !== undefined ? Number(opts.ticThreshold) : undefined;
+      const minChapters =
+        opts.minChapters !== undefined ? Number(opts.minChapters) : undefined;
+      if (ticThreshold !== undefined && (!Number.isInteger(ticThreshold) || ticThreshold < 1)) {
+        throw new Error(`Invalid --tic-threshold value: ${opts.ticThreshold}`);
+      }
+      if (minChapters !== undefined && (!Number.isInteger(minChapters) || minChapters < 1)) {
+        throw new Error(`Invalid --min-chapters value: ${opts.minChapters}`);
+      }
+      const action = await executeExplicitCapabilityTool({
+        projectRoot: root,
+        binding: {
+          capabilityId: "longform",
+          actionId: "post_production_inspect",
+          profileId: "longform-novel",
+          risk: "read",
+        },
+        tool: createPostProdAuditTool(root, bookId),
+        workId: bookId,
+        parameters: {
+          bookId,
+          action: "repetitions",
+          ...(chapters ? { chapters } : {}),
+          ...(ticThreshold !== undefined ? { intraChapterTicThreshold: ticThreshold } : {}),
+          ...(minChapters !== undefined ? { minClauseChapters: minChapters } : {}),
+        },
+      });
+      log(opts.json ? JSON.stringify(action.data, null, 2) : (action.content ?? action.summary));
+    } catch (error) {
+      if (opts.json) log(JSON.stringify({ error: String(error) }));
+      else logError(`Repetition scan failed: ${error}`);
       process.exit(1);
     }
   });

@@ -15,7 +15,12 @@ import { loadRuntimeStateSnapshot } from "../../state/runtime-state-store.js";
 import { calibrateVolumeBoundary } from "../../state/volume-calibration.js";
 import { assertSafeBookId } from "../../utils/book-id.js";
 import { evaluateHardGuards } from "../../utils/book-hard-guards.js";
-import { lintChineseProse } from "../../utils/chinese-prose-linter.js";
+import {
+  lintChineseProse,
+  scanCorpusRepetitions,
+  type CorpusChapterInput,
+  type CorpusRepetitionReport,
+} from "../../utils/chinese-prose-linter.js";
 import { readStructuredRoleCards } from "../../utils/outline-paths.js";
 import { evaluateOutputHygiene } from "../../utils/output-hygiene.js";
 
@@ -157,6 +162,7 @@ const PostProdAuditParams = Type.Object({
   bookId: Type.Optional(Type.String({ description: "Work ID. Omit to use the active Work." })),
   action: Type.Union([
     Type.Literal("audit"),
+    Type.Literal("repetitions"),
     Type.Literal("cast"),
     Type.Literal("calibrate"),
     Type.Literal("compare"),
@@ -165,7 +171,55 @@ const PostProdAuditParams = Type.Object({
   chapterNumber: Type.Optional(Type.Integer({ minimum: 1 })),
   outputHtmlPath: Type.Optional(Type.String({ minLength: 1 })),
   jaccardThreshold: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+  includeRepetitions: Type.Optional(Type.Boolean()),
+  intraChapterTicThreshold: Type.Optional(Type.Integer({ minimum: 1 })),
+  minClauseChapters: Type.Optional(Type.Integer({ minimum: 1 })),
+  minNgramChapters: Type.Optional(Type.Integer({ minimum: 1 })),
+  excludedTerms: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 });
+
+async function collectExcludedTerms(
+  bookDir: string,
+  extraTerms?: readonly string[],
+): Promise<string[]> {
+  const terms = new Set<string>();
+  try {
+    const cards = await readStructuredRoleCards(bookDir);
+    for (const card of cards) {
+      const name = card.name.trim();
+      if (name) terms.add(name);
+    }
+  } catch {
+    // Role cards are optional; continue with explicit terms only.
+  }
+  for (const raw of extraTerms ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed) terms.add(trimmed);
+  }
+  return [...terms];
+}
+
+function summarizeRepetitionHighlights(report: CorpusRepetitionReport): string {
+  const parts: string[] = [];
+  if (report.hotspotChapters.length > 0) {
+    const topHotspots = report.hotspotChapters
+      .slice(0, 5)
+      .map(
+        (chapter) =>
+          `Ch.${chapter.chapterNumber} (${chapter.tics.map((t) => `${t.id}:${t.count}`).join(",")})`,
+      )
+      .join("; ");
+    parts.push(`Hotspots: ${topHotspots}`);
+  }
+  if (report.repeatedClauses.length > 0) {
+    const topClauses = report.repeatedClauses
+      .slice(0, 5)
+      .map((item) => `「${item.clause}」(${item.chapterCount}ch)`)
+      .join(", ");
+    parts.push(`Top repeated clauses: ${topClauses}`);
+  }
+  return parts.join(" | ");
+}
 
 export function createPostProdAuditTool(
   projectRoot: string,
@@ -174,7 +228,7 @@ export function createPostProdAuditTool(
   return {
     name: "post_production_inspect",
     label: "Post-production inspect",
-    description: "Run local Chinese AI-prose lint, output-hygiene & hard-guard audit, cast differentiation similarity check, volume calibration, or HTML comparison export.",
+    description: "Run local Chinese AI-prose lint, corpus repetition & micro-action tic scanning, output-hygiene & hard-guard audit, cast differentiation similarity check, volume calibration, or HTML comparison export.",
     parameters: PostProdAuditParams,
     async execute(_toolCallId, params: Static<typeof PostProdAuditParams>) {
       const bookId = resolveBookId("post_production_inspect", params.bookId, activeBookId);
@@ -246,6 +300,34 @@ export function createPostProdAuditTool(
         });
       }
 
+      if (params.action === "repetitions") {
+        const chapterInputs: CorpusChapterInput[] = [];
+        for (const file of selected) {
+          const num = parseInt(file.slice(0, 4), 10);
+          const text = await readFile(join(chaptersDir, file), "utf-8");
+          chapterInputs.push({ chapterNumber: num, text });
+        }
+        const excludedTerms = await collectExcludedTerms(bookDir, params.excludedTerms);
+        const report = scanCorpusRepetitions(chapterInputs, {
+          excludedTerms,
+          intraChapterTicThreshold: params.intraChapterTicThreshold,
+          minClauseChapters: params.minClauseChapters,
+          minNgramChapters: params.minNgramChapters,
+        });
+        const highlights = summarizeRepetitionHighlights(report);
+        const summary =
+          `Scanned ${report.chapterCount} chapter(s) for repetitions: ` +
+          `${report.hotspotChapters.length} hotspot chapter(s) (tic >= ${report.intraChapterTicThreshold}), ` +
+          `${report.repeatedClauses.length} repeated clause(s) (>= ${report.minClauseChapters} chapters), ` +
+          `${report.repeatedNgrams.length} repeated 4-gram(s).` +
+          (highlights ? ` ${highlights}.` : "");
+        return textResult(summary, {
+          kind: "corpus_repetitions",
+          workId: bookId,
+          ...report,
+        });
+      }
+
       let bookRules;
       try {
         bookRules = (await readBookRules(bookDir)).rules;
@@ -254,30 +336,68 @@ export function createPostProdAuditTool(
       }
 
       const results = [];
+      const chapterInputs: CorpusChapterInput[] = [];
       let totalDensity = 0;
       let hygieneCount = 0;
       let guardCount = 0;
       for (const file of selected) {
         const num = parseInt(file.slice(0, 4), 10);
         const raw = await readFile(join(chaptersDir, file), "utf-8");
-        const lint = lintChineseProse(raw);
+        chapterInputs.push({ chapterNumber: num, text: raw });
+        const lint = lintChineseProse(raw, {
+          ...(params.intraChapterTicThreshold !== undefined
+            ? { intraChapterTicThreshold: params.intraChapterTicThreshold }
+            : {}),
+        });
         const hygiene = evaluateOutputHygiene(raw, { allowMarkdownLists: true, checkTruncation: true });
         const guards = evaluateHardGuards(raw, bookRules);
         totalDensity += lint.densityPer1k;
         hygieneCount += hygiene.length;
         guardCount += guards.length;
-        if (hygiene.length > 0 || guards.length > 0 || lint.densityPer1k > 1.5) {
+        if (
+          hygiene.length > 0 ||
+          guards.length > 0 ||
+          lint.densityPer1k > 1.5 ||
+          lint.intraChapterTics.length > 0
+        ) {
           results.push({
             chapterNumber: num,
             densityPer1k: lint.densityPer1k,
+            ...(lint.intraChapterTics.length > 0 ? { intraChapterTics: lint.intraChapterTics } : {}),
             hygieneViolations: hygiene,
             hardGuardViolations: guards,
           });
         }
       }
       const averageDensityPer1k = selected.length > 0 ? +(totalDensity / selected.length).toFixed(2) : 0;
+
+      let repetitions: CorpusRepetitionReport | undefined;
+      if (chapterInputs.length >= 2 || params.includeRepetitions === true) {
+        const excludedTerms = await collectExcludedTerms(bookDir, params.excludedTerms);
+        repetitions = scanCorpusRepetitions(chapterInputs, {
+          excludedTerms,
+          intraChapterTicThreshold: params.intraChapterTicThreshold,
+          minClauseChapters: params.minClauseChapters,
+          minNgramChapters: params.minNgramChapters,
+        });
+      }
+
+      let summary =
+        `Audited ${selected.length} chapter(s): avg AI density ${averageDensityPer1k}/1k, ` +
+        `${hygieneCount} hygiene issue(s), ${guardCount} hard-guard issue(s).`;
+      if (repetitions) {
+        summary +=
+          ` Repetitions: ${repetitions.hotspotChapters.length} hotspot chapter(s), ` +
+          `${repetitions.repeatedClauses.length} repeated clause(s), ` +
+          `${repetitions.repeatedNgrams.length} repeated 4-gram(s).`;
+        const highlights = summarizeRepetitionHighlights(repetitions);
+        if (highlights) {
+          summary += ` ${highlights}.`;
+        }
+      }
+
       return textResult(
-        `Audited ${selected.length} chapter(s): avg AI density ${averageDensityPer1k}/1k, ${hygieneCount} hygiene issue(s), ${guardCount} hard-guard issue(s).`,
+        summary,
         {
           kind: "post_prod_audit",
           workId: bookId,
@@ -286,6 +406,7 @@ export function createPostProdAuditTool(
           hygieneIssueCount: hygieneCount,
           hardGuardIssueCount: guardCount,
           flaggedChapters: results,
+          ...(repetitions ? { repetitions } : {}),
         },
       );
     },
