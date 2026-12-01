@@ -24,7 +24,7 @@
    PipelineRunner 自动触发 / inkos polish calibrate → 更新 story/volume_summaries.md
         │
 6. 完本 / 阶段性后期精修
-   inkos polish audit → inkos patch apply --dry-run / apply
+   inkos polish audit / inkos polish repetitions → inkos patch apply --dry-run / apply
    → polishChapterSegmented（占位符隔离分段精修）→ inkos polish compare（HTML 对照审校）
 ```
 
@@ -222,12 +222,17 @@ inkos polish calibrate <book-id> --chapter 80
 
 ## 七、阶段 6：完本与阶段性后期精修
 
-### 1. 全书或区间零成本体检
+### 1. 全书或区间零成本体检与跨章重复扫描
 
 ```bash
-# 扫描全书或指定章节的 hardGuards 违规、输出卫生异常与中文 AI 味密度
+# 扫描全书或指定章节的 hardGuards 违规、输出卫生异常、中文 AI 味密度与跨章重复摘要
 inkos polish audit <book-id>
 inkos polish audit <book-id> --chapters 1-100,250 --json
+
+# 专项扫描微动作口癖扎堆章节（hotspot chapters）、跨章复现短句与高频 4-gram
+# （自动剥离成对【...】系统框，并自动排除角色卡人名）
+inkos polish repetitions <book-id> --chapters 1-500
+inkos polish repetitions <book-id> --tic-threshold 6 --min-chapters 10 --json
 ```
 
 ### 2. 精确原子修补（`inkos patch apply`）
@@ -285,6 +290,7 @@ inkos polish compare <book-id> --chapters 1-100 --output ./review-compare.html
 | 扫描违禁词 / 架空地名 / 括号成对 | `story/book_rules.json` `hardGuards` + 自动校验 | `inkos polish audit` / `post_production_inspect(action="audit")` |
 | 排查 AI 拒答、代码块泄露、残缺截断 | `evaluateOutputHygiene`（写手/修订/补丁内置门禁） | 自动生效 + `inkos polish audit` |
 | 全书 AI 味密度统计与高频套话追踪 | `lintChineseProse` + `ClicheCooldownTracker` | 自动写入审稿 observation + `inkos polish audit` |
+| 跨章微动作口癖扎堆与无监督重复短句/4-gram 挖掘 | `scanCorpusRepetitions` + `MICRO_ACTION_TIC_FAMILIES` | `inkos polish repetitions` / `post_production_inspect(action="repetitions")` |
 | 检查群像/女主设定是否同质化 | `parseStructuredRoleCard` + `checkCastSimilarity` | `inkos polish cast --threshold 0.45` / `post_production_inspect(action="cast")` |
 | 429 限流手写 sleep / 防止切错文风模型 | `ModelRoutingController` + `allowFallbackOnRateLimit: false` | `inkos.json` `modelOverrides` |
 | 临时写作叮嘱越攒越乱、前后冲突 | `GuidanceLedger`（自动过期 + `supersedes` 覆盖） | `inkos patch guidance add/list/cancel` / `manage_rolling_guidance` |

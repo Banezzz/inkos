@@ -51,6 +51,7 @@ inkos write next <book-id> --count 3
 inkos revise <book-id> <chapter> --mode rewrite
 inkos review <book-id>
 inkos polish audit <book-id> [--chapters 1-50]
+inkos polish repetitions <book-id> [--chapters 1-500]
 inkos polish cast <book-id> [--threshold 0.45]
 inkos polish calibrate <book-id> [--chapter 80]
 inkos polish compare <book-id> [--chapters 1-50] [-o compare.html]
@@ -69,7 +70,7 @@ For multi-volume serials and post-production passes, prefer the built-in governa
 
 - **Hard guards & output hygiene**: declare deterministic forbidden patterns, balanced bracket pairs, markdown/code-fence bans, and state-ledger enforcement under `hardGuards` in `story/book_rules.json`. Writer, Reviser, state settlement, and patch tickets automatically block refusal leaks, stray placeholders, truncation, and guard violations with structured retry feedback.
 - **Stage/scene model routing**: configure `modelOverrides` in `inkos.json` with `fallbackModels`, `allowFallbackOnRateLimit` (set `false` on style-sensitive drafting/polishing stages to wait for `Retry-After`/`resetAt` instead of drifting voices), and `sceneOverrides`.
-- **Zero-cost local lint & cast checks**: `inkos polish audit` runs local Chinese AI-cliché lint, hygiene checks, and `hardGuards` scans; `inkos polish cast` checks pairwise similarity across structured role cards.
+- **Zero-cost local lint, repetition & cast checks**: `inkos polish audit` runs local Chinese AI-cliché lint, intra-chapter micro-action tic checks, hygiene checks, `hardGuards` scans, and multi-chapter repetition summaries; `inkos polish repetitions` runs unsupervised corpus-level clause/4-gram mining and micro-action tic hotspot ranking (stripping balanced `【...】` blocks and auto-excluding role card names); `inkos polish cast` checks pairwise similarity across structured role cards.
 - **Volume-boundary calibration**: `PipelineRunner` automatically updates `story/volume_summaries.md` at volume boundaries and flags next-volume recap drift against canonical runtime state; run `inkos polish calibrate` on demand.
 - **Exact-once patches, rolling guidance, and comparison HTML**: use `inkos patch apply` (`apply_chapter_patch_ticket`) for atomic, idempotent edits with backup and word-count sync, `inkos patch guidance` (`manage_rolling_guidance`) for expiring/superseding instructions, and `inkos polish compare` (`post_production_inspect`) for HTML before/after diff export.
 
