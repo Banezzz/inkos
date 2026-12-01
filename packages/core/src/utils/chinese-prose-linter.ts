@@ -114,12 +114,77 @@ export const DEFAULT_ROLLING_PHRASES: readonly string[] = [
   "陷入沉默",
 ];
 
+/**
+ * High-frequency Chinese micro-action and pacing tic families commonly
+ * overused across long-form LLM-generated serials.
+ */
+export const MICRO_ACTION_TIC_FAMILIES: readonly ClichéPatternRule[] = [
+  {
+    id: "glance_action",
+    label: "看/扫/瞥/瞄了一眼",
+    regex: /[看扫瞥瞄]了一眼/g,
+  },
+  {
+    id: "beat_seconds",
+    label: "停/看/过/沉默/顿/愣/静/等了[一两三半]秒",
+    regex: /(?:停|看|过|沉默|顿|愣|静|等)了[一两三半]秒/g,
+  },
+  {
+    id: "chuckle_reaction",
+    label: "笑了一声/笑了一下/哼了一声",
+    regex: /笑了一声|笑了一下|哼了一声/g,
+  },
+  {
+    id: "pause_beat",
+    label: "停了一下/顿了一下/愣了一下",
+    regex: /[停顿愣]了一下/g,
+  },
+  {
+    id: "desk_prop_action",
+    label: "往桌上一…/把手机(反)扣在桌上/拍在桌上",
+    regex: /往桌上一[\u4e00-\u9fff]|把手机(?:反)?扣在桌上|拍在桌上/g,
+  },
+  {
+    id: "tap_action",
+    label: "敲了[一两三]下",
+    regex: /敲了[一两三]下/g,
+  },
+  {
+    id: "look_up_action",
+    label: "抬(起)眼看",
+    regex: /抬(?:起)?眼看/g,
+  },
+  {
+    id: "half_inch_distance",
+    label: "半寸",
+    regex: /半寸/g,
+  },
+  {
+    id: "clavicle_anchor",
+    label: "锁骨",
+    regex: /锁骨/g,
+  },
+  {
+    id: "silent_beat",
+    label: "没说话/一个字没说/一句话没说/没有说话",
+    regex: /没说话|一个字没说|一句话没说|没有说话/g,
+  },
+];
+
+export interface IntraChapterTicHit {
+  id: string;
+  label: string;
+  count: number;
+  threshold: number;
+}
+
 export interface ProseLintReport {
   charCount: number;
   totalMarkerHits: number;
   densityPer1k: number;
   markerBreakdown: Record<string, number>;
   cooldownHits: Record<string, number>;
+  intraChapterTics: IntraChapterTicHit[];
   observations: Observation[];
 }
 
@@ -128,12 +193,176 @@ export interface LintChineseProseOptions {
   bannedPhrases?: readonly string[];
   maxDensityPer1k?: number;
   maxBannedHits?: number;
+  microActionTics?: readonly ClichéPatternRule[];
+  intraChapterTicThreshold?: number;
+}
+
+export interface CorpusChapterInput {
+  readonly chapterNumber: number;
+  readonly text: string;
+}
+
+export interface ScanCorpusRepetitionsOptions {
+  readonly excludedTerms?: readonly string[];
+  readonly minClauseChapters?: number;
+  readonly minNgramChapters?: number;
+  readonly intraChapterTicThreshold?: number;
+  readonly maxClauses?: number;
+  readonly maxNgrams?: number;
+  readonly microActionTics?: readonly ClichéPatternRule[];
+}
+
+export interface RepeatedClauseFinding {
+  clause: string;
+  chapterCount: number;
+  totalHits: number;
+  chapterRatio: number;
+  sampleChapters: number[];
+}
+
+export interface RepeatedNgramFinding {
+  ngram: string;
+  chapterCount: number;
+  totalHits: number;
+  chapterRatio: number;
+  sampleChapters: number[];
+}
+
+export interface CorpusTicFamilySummary {
+  id: string;
+  label: string;
+  totalHits: number;
+  chaptersHit: number;
+  chapterCoverage: number;
+  peakChapter: number | null;
+  peakCount: number;
+  hammeredChapters: number;
+}
+
+export interface CorpusHotspotChapter {
+  chapterNumber: number;
+  hammeredTicCount: number;
+  peakTicCount: number;
+  totalTicHits: number;
+  tics: IntraChapterTicHit[];
+}
+
+export interface CorpusRepetitionReport {
+  chapterCount: number;
+  intraChapterTicThreshold: number;
+  minClauseChapters: number;
+  minNgramChapters: number;
+  excludedTermCount: number;
+  ticFamilies: CorpusTicFamilySummary[];
+  hotspotChapters: CorpusHotspotChapter[];
+  repeatedClauses: RepeatedClauseFinding[];
+  repeatedNgrams: RepeatedNgramFinding[];
+  observations: readonly Observation[];
 }
 
 const DEFAULT_MAX_DENSITY_PER_1K = 1.5;
 const DEFAULT_MAX_BANNED_HITS = 2;
+const DEFAULT_INTRA_CHAPTER_TIC_THRESHOLD = 6;
+const DEFAULT_MAX_CLAUSES = 30;
+const DEFAULT_MAX_NGRAMS = 30;
+const DEFAULT_SAMPLE_CHAPTERS_LIMIT = 12;
 const DEFAULT_WINDOW_CHAPTERS = 20;
 const DEFAULT_COOLDOWN_THRESHOLD = 3;
+
+const CLAUSE_SPLIT_RE = /[\s，。！？；：、,.!?;:~～—\-…“”"'‘’「」『』（）()《》<>【】\[\]\/\\|·•]+/;
+const EXACT_CHINESE_CLAUSE_RE = /^[\u4e00-\u9fff]{5,14}$/;
+const CJK_FOUR_PLUS_RUN_RE = /[\u4e00-\u9fff]{4,}/g;
+
+/**
+ * Strip balanced delimiter blocks (default `【...】`) while preserving nested
+ * pairs and leaving unbalanced text intact. Replaced spans become newlines so
+ * adjacent prose across a removed banner does not merge into synthetic clauses.
+ */
+export function stripBalancedSystemBlocks(
+  text: string,
+  open = "【",
+  close = "】",
+): string {
+  if (!open || !close || !text.includes(open)) {
+    return text;
+  }
+
+  const stack: number[] = [];
+  const closedRanges: Array<{ start: number; end: number }> = [];
+  let index = 0;
+
+  while (index < text.length) {
+    if (text.startsWith(open, index)) {
+      stack.push(index);
+      index += open.length;
+      continue;
+    }
+    if (text.startsWith(close, index)) {
+      if (stack.length > 0) {
+        const start = stack.pop()!;
+        closedRanges.push({ start, end: index + close.length });
+      }
+      index += close.length;
+      continue;
+    }
+    index += 1;
+  }
+
+  if (closedRanges.length === 0) {
+    return text;
+  }
+
+  // Sort by start ascending, then longer spans first, and merge nested/adjacent ranges.
+  closedRanges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const range of closedRanges) {
+    const prev = merged[merged.length - 1];
+    if (!prev || range.start > prev.end) {
+      merged.push({ start: range.start, end: range.end });
+    } else if (range.end > prev.end) {
+      prev.end = range.end;
+    }
+  }
+
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const range of merged) {
+    if (range.start > cursor) {
+      parts.push(text.slice(cursor, range.start));
+    }
+    parts.push("\n");
+    cursor = range.end;
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return parts.join("");
+}
+
+function normalizePositiveIntOption(name: string, value: number | undefined, fallback: number): number {
+  const resolved = value ?? fallback;
+  if (!Number.isInteger(resolved) || resolved < 1) {
+    throw new RangeError(`${name} must be a positive integer, got ${resolved}`);
+  }
+  return resolved;
+}
+
+function roundRatio(numerator: number, denominator: number): number {
+  if (denominator <= 0) return 0;
+  return Math.round((numerator / denominator) * 1000) / 1000;
+}
+
+function containsExcludedTerm(candidate: string, excludedTerms: readonly string[], checkSubstringOfLongTerm: boolean): boolean {
+  for (const term of excludedTerms) {
+    if (candidate.includes(term)) {
+      return true;
+    }
+    if (checkSubstringOfLongTerm && term.length > candidate.length && term.includes(candidate)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function countRegexMatches(content: string, regex: RegExp): number {
   const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
@@ -166,10 +395,42 @@ function countLiteralOccurrences(content: string, phrase: string): number {
   return count;
 }
 
+function scanMicroActionTics(
+  strippedContent: string,
+  ticFamilies: readonly ClichéPatternRule[],
+  threshold: number,
+): { counts: Map<string, number>; hammered: IntraChapterTicHit[] } {
+  const counts = new Map<string, number>();
+  const hammered: IntraChapterTicHit[] = [];
+
+  for (const rule of ticFamilies) {
+    const hits = countRegexMatches(strippedContent, rule.regex);
+    if (hits > 0) {
+      counts.set(rule.id, (counts.get(rule.id) ?? 0) + hits);
+    }
+  }
+
+  for (const rule of ticFamilies) {
+    const count = counts.get(rule.id) ?? 0;
+    if (count >= threshold) {
+      hammered.push({
+        id: rule.id,
+        label: rule.label,
+        count,
+        threshold,
+      });
+    }
+  }
+
+  hammered.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+  return { counts, hammered };
+}
+
 /**
  * Pure local prose linter for Chinese fiction drafts.
- * Measures AI-prose cliché marker density and cooldown phrase repetition,
- * emitting structured `Observation` records without any external network calls.
+ * Measures AI-prose cliché marker density, cooldown phrase repetition, and
+ * intra-chapter micro-action tic hammering, emitting structured `Observation`
+ * records without any external network calls.
  */
 export function lintChineseProse(
   content: string,
@@ -178,6 +439,12 @@ export function lintChineseProse(
   const markers = options?.markers ?? DEFAULT_CHINESE_AI_MARKERS;
   const maxDensityPer1k = options?.maxDensityPer1k ?? DEFAULT_MAX_DENSITY_PER_1K;
   const maxBannedHits = options?.maxBannedHits ?? DEFAULT_MAX_BANNED_HITS;
+  const microActionTics = options?.microActionTics ?? MICRO_ACTION_TIC_FAMILIES;
+  const intraChapterTicThreshold = normalizePositiveIntOption(
+    "intraChapterTicThreshold",
+    options?.intraChapterTicThreshold,
+    DEFAULT_INTRA_CHAPTER_TIC_THRESHOLD,
+  );
 
   const charCount = content.replace(/\s+/g, "").length;
   const markerBreakdown: Record<string, number> = {};
@@ -214,6 +481,13 @@ export function lintChineseProse(
       totalBannedHits += hits;
     }
   }
+
+  const strippedForTics = stripBalancedSystemBlocks(content);
+  const { hammered: intraChapterTics } = scanMicroActionTics(
+    strippedForTics,
+    microActionTics,
+    intraChapterTicThreshold,
+  );
 
   const observations: Observation[] = [];
 
@@ -258,12 +532,327 @@ export function lintChineseProse(
     });
   }
 
+  if (intraChapterTics.length > 0) {
+    const assessment =
+      intraChapterTics.length >= 2 || intraChapterTics.some((t) => t.count >= intraChapterTicThreshold * 2)
+        ? "issue"
+        : "observation";
+
+    observations.push({
+      code: "PROSE_INTRA_CHAPTER_TIC_HAMMERING",
+      summary:
+        `Chapter repeats ${intraChapterTics.length} micro-action tic family(s) at or above threshold (${intraChapterTicThreshold}): ` +
+        intraChapterTics.map((t) => `${t.label} (${t.count}x)`).join(", ") +
+        ".",
+      reviewQuestion:
+        "Can repeated micro-action beats be varied with concrete scene business, character-specific gestures, or direct dialogue?",
+      evidence: intraChapterTics.map(
+        (t) => `${t.label} (${t.id}): ${t.count}x (threshold ${t.threshold})`,
+      ),
+      category: "quality",
+      assessment,
+    });
+  }
+
   return {
     charCount,
     totalMarkerHits,
     densityPer1k,
     markerBreakdown,
     cooldownHits,
+    intraChapterTics,
+    observations,
+  };
+}
+
+/**
+ * Unsupervised corpus-level repetition and micro-action tic scanner across
+ * multi-chapter Chinese serials. Strips balanced `【...】` system banners and
+ * filters out clauses/4-grams containing excluded proper nouns or role names.
+ */
+export function scanCorpusRepetitions(
+  chapters: readonly CorpusChapterInput[],
+  options?: ScanCorpusRepetitionsOptions,
+): CorpusRepetitionReport {
+  const ordered = [...chapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
+  const chapterCount = ordered.length;
+
+  const intraChapterTicThreshold = normalizePositiveIntOption(
+    "intraChapterTicThreshold",
+    options?.intraChapterTicThreshold,
+    DEFAULT_INTRA_CHAPTER_TIC_THRESHOLD,
+  );
+  const defaultMinClauseChapters = Math.max(2, Math.min(15, Math.ceil(chapterCount * 0.03)));
+  const minClauseChapters = normalizePositiveIntOption(
+    "minClauseChapters",
+    options?.minClauseChapters,
+    defaultMinClauseChapters,
+  );
+  const defaultMinNgramChapters = Math.max(2, Math.min(25, Math.ceil(chapterCount * 0.05)));
+  const minNgramChapters = normalizePositiveIntOption(
+    "minNgramChapters",
+    options?.minNgramChapters,
+    defaultMinNgramChapters,
+  );
+  const maxClauses = normalizePositiveIntOption(
+    "maxClauses",
+    options?.maxClauses,
+    DEFAULT_MAX_CLAUSES,
+  );
+  const maxNgrams = normalizePositiveIntOption(
+    "maxNgrams",
+    options?.maxNgrams,
+    DEFAULT_MAX_NGRAMS,
+  );
+  const microActionTics = options?.microActionTics ?? MICRO_ACTION_TIC_FAMILIES;
+
+  const excludedSet = new Set<string>();
+  for (const raw of options?.excludedTerms ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      excludedSet.add(trimmed);
+    }
+  }
+  const excludedTerms = [...excludedSet];
+
+  const clauseStats = new Map<string, { chapterCount: number; totalHits: number; sampleChapters: number[] }>();
+  const ngramStats = new Map<string, { chapterCount: number; totalHits: number; sampleChapters: number[] }>();
+  const ticAccum = new Map<
+    string,
+    {
+      id: string;
+      label: string;
+      totalHits: number;
+      chaptersHit: number;
+      peakChapter: number | null;
+      peakCount: number;
+      hammeredChapters: number;
+    }
+  >();
+
+  for (const rule of microActionTics) {
+    if (!ticAccum.has(rule.id)) {
+      ticAccum.set(rule.id, {
+        id: rule.id,
+        label: rule.label,
+        totalHits: 0,
+        chaptersHit: 0,
+        peakChapter: null,
+        peakCount: 0,
+        hammeredChapters: 0,
+      });
+    }
+  }
+
+  const hotspotChapters: CorpusHotspotChapter[] = [];
+
+  for (const chapter of ordered) {
+    const cleaned = stripBalancedSystemBlocks(chapter.text);
+
+    // 1. Micro-action tic family counts & per-chapter hammering
+    const { counts: ticCounts, hammered } = scanMicroActionTics(
+      cleaned,
+      microActionTics,
+      intraChapterTicThreshold,
+    );
+
+    for (const [id, count] of ticCounts.entries()) {
+      const stats = ticAccum.get(id);
+      if (!stats) continue;
+      stats.totalHits += count;
+      stats.chaptersHit += 1;
+      if (count > stats.peakCount) {
+        stats.peakCount = count;
+        stats.peakChapter = chapter.chapterNumber;
+      }
+      if (count >= intraChapterTicThreshold) {
+        stats.hammeredChapters += 1;
+      }
+    }
+
+    if (hammered.length > 0) {
+      const peakTicCount = hammered[0]!.count;
+      const totalTicHits = hammered.reduce((sum, hit) => sum + hit.count, 0);
+      hotspotChapters.push({
+        chapterNumber: chapter.chapterNumber,
+        hammeredTicCount: hammered.length,
+        peakTicCount,
+        totalTicHits,
+        tics: hammered,
+      });
+    }
+
+    // 2. Exact Chinese clauses (5–14 CJK chars)
+    const chapterClauses = new Map<string, number>();
+    for (const rawPart of cleaned.split(CLAUSE_SPLIT_RE)) {
+      if (!rawPart || !EXACT_CHINESE_CLAUSE_RE.test(rawPart)) {
+        continue;
+      }
+      if (excludedTerms.length > 0 && containsExcludedTerm(rawPart, excludedTerms, false)) {
+        continue;
+      }
+      chapterClauses.set(rawPart, (chapterClauses.get(rawPart) ?? 0) + 1);
+    }
+
+    for (const [clause, hits] of chapterClauses.entries()) {
+      const existing = clauseStats.get(clause);
+      if (existing) {
+        existing.chapterCount += 1;
+        existing.totalHits += hits;
+        if (existing.sampleChapters.length < DEFAULT_SAMPLE_CHAPTERS_LIMIT) {
+          existing.sampleChapters.push(chapter.chapterNumber);
+        }
+      } else {
+        clauseStats.set(clause, {
+          chapterCount: 1,
+          totalHits: hits,
+          sampleChapters: [chapter.chapterNumber],
+        });
+      }
+    }
+
+    // 3. 4-char CJK n-grams
+    const chapterNgrams = new Map<string, number>();
+    CJK_FOUR_PLUS_RUN_RE.lastIndex = 0;
+    let runMatch: RegExpExecArray | null;
+    while ((runMatch = CJK_FOUR_PLUS_RUN_RE.exec(cleaned)) !== null) {
+      const run = runMatch[0];
+      for (let i = 0; i <= run.length - 4; i += 1) {
+        const ngram = run.slice(i, i + 4);
+        if (excludedTerms.length > 0 && containsExcludedTerm(ngram, excludedTerms, true)) {
+          continue;
+        }
+        chapterNgrams.set(ngram, (chapterNgrams.get(ngram) ?? 0) + 1);
+      }
+    }
+
+    for (const [ngram, hits] of chapterNgrams.entries()) {
+      const existing = ngramStats.get(ngram);
+      if (existing) {
+        existing.chapterCount += 1;
+        existing.totalHits += hits;
+        if (existing.sampleChapters.length < DEFAULT_SAMPLE_CHAPTERS_LIMIT) {
+          existing.sampleChapters.push(chapter.chapterNumber);
+        }
+      } else {
+        ngramStats.set(ngram, {
+          chapterCount: 1,
+          totalHits: hits,
+          sampleChapters: [chapter.chapterNumber],
+        });
+      }
+    }
+  }
+
+  const ticFamilies: CorpusTicFamilySummary[] = [...ticAccum.values()]
+    .map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+      totalHits: entry.totalHits,
+      chaptersHit: entry.chaptersHit,
+      chapterCoverage: roundRatio(entry.chaptersHit, chapterCount),
+      peakChapter: entry.peakChapter,
+      peakCount: entry.peakCount,
+      hammeredChapters: entry.hammeredChapters,
+    }))
+    .sort((a, b) => b.totalHits - a.totalHits || b.chaptersHit - a.chaptersHit || a.id.localeCompare(b.id));
+
+  hotspotChapters.sort(
+    (a, b) =>
+      b.hammeredTicCount - a.hammeredTicCount ||
+      b.peakTicCount - a.peakTicCount ||
+      a.chapterNumber - b.chapterNumber,
+  );
+
+  const repeatedClauses: RepeatedClauseFinding[] = [...clauseStats.entries()]
+    .filter(([, stats]) => stats.chapterCount >= minClauseChapters)
+    .map(([clause, stats]) => ({
+      clause,
+      chapterCount: stats.chapterCount,
+      totalHits: stats.totalHits,
+      chapterRatio: roundRatio(stats.chapterCount, chapterCount),
+      sampleChapters: stats.sampleChapters,
+    }))
+    .sort((a, b) => b.chapterCount - a.chapterCount || b.totalHits - a.totalHits || a.clause.localeCompare(b.clause))
+    .slice(0, maxClauses);
+
+  const repeatedNgrams: RepeatedNgramFinding[] = [...ngramStats.entries()]
+    .filter(([, stats]) => stats.chapterCount >= minNgramChapters)
+    .map(([ngram, stats]) => ({
+      ngram,
+      chapterCount: stats.chapterCount,
+      totalHits: stats.totalHits,
+      chapterRatio: roundRatio(stats.chapterCount, chapterCount),
+      sampleChapters: stats.sampleChapters,
+    }))
+    .sort((a, b) => b.chapterCount - a.chapterCount || b.totalHits - a.totalHits || a.ngram.localeCompare(b.ngram))
+    .slice(0, maxNgrams);
+
+  const observations: Observation[] = [];
+
+  const severeHotspots = hotspotChapters.filter((chapter) => chapter.hammeredTicCount >= 2);
+  if (severeHotspots.length > 0) {
+    observations.push({
+      code: "CORPUS_MULTI_TIC_HOTSPOTS",
+      summary:
+        `Detected ${severeHotspots.length} multi-tic hotspot chapter(s) with >= 2 micro-action tic families reaching ` +
+        `${intraChapterTicThreshold}+ hits in a single chapter.`,
+      reviewQuestion:
+        "Which hotspot chapters need targeted prose variation to break up clustered micro-action pacing beats?",
+      evidence: severeHotspots.slice(0, 10).map(
+        (chapter) =>
+          `Ch.${chapter.chapterNumber}: ${chapter.tics.map((t) => `${t.label} (${t.count}x)`).join(", ")}`,
+      ),
+      category: "quality",
+      assessment: "issue",
+    });
+  } else if (hotspotChapters.length > 0) {
+    observations.push({
+      code: "CORPUS_TIC_HOTSPOTS",
+      summary:
+        `Detected ${hotspotChapters.length} chapter(s) hammering a micro-action tic family at ` +
+        `${intraChapterTicThreshold}+ hits.`,
+      reviewQuestion:
+        "Can repeated pacing beats in these chapters be replaced with scene-specific physical actions?",
+      evidence: hotspotChapters.slice(0, 10).map(
+        (chapter) =>
+          `Ch.${chapter.chapterNumber}: ${chapter.tics.map((t) => `${t.label} (${t.count}x)`).join(", ")}`,
+      ),
+      category: "quality",
+      assessment: "observation",
+    });
+  }
+
+  if (repeatedClauses.length > 0) {
+    const assessment = repeatedClauses.some((c) => c.chapterCount >= minClauseChapters * 2)
+      ? "issue"
+      : "observation";
+    observations.push({
+      code: "CORPUS_REPEATED_CLAUSES",
+      summary:
+        `Detected ${repeatedClauses.length} exact Chinese clause(s) repeated across >= ${minClauseChapters} chapters ` +
+        `(excluding ${excludedTerms.length} proper/role term(s)).`,
+      reviewQuestion:
+        "Are these recurring exact clauses intentional stylistic refrains, or stock phrasing that should be diversified across chapters?",
+      evidence: repeatedClauses.slice(0, 10).map(
+        (item) =>
+          `「${item.clause}」: ${item.chapterCount}/${chapterCount} chapters (${item.totalHits} hits; e.g. Ch.${item.sampleChapters.slice(0, 5).join(", ")})`,
+      ),
+      category: "quality",
+      assessment,
+    });
+  }
+
+  return {
+    chapterCount,
+    intraChapterTicThreshold,
+    minClauseChapters,
+    minNgramChapters,
+    excludedTermCount: excludedTerms.length,
+    ticFamilies,
+    hotspotChapters,
+    repeatedClauses,
+    repeatedNgrams,
     observations,
   };
 }
